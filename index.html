@@ -11,11 +11,13 @@
 <p>Toque em <b>START AR</b>. Aponte para um painel, junte o polegar e o indicador para pegar, mova e solte.</p>
 <p><button id="voz" type="button" style="font:inherit;padding:14px 22px">1. Ativar voz</button> depois toque em START AR.</p>
 <p id="st">Carregando...</p>
+<p><small>Dragão: <a href="https://sketchfab.com/3d-models/cute-dragon-df14ec74767c4598920132758dab8a49">Cute Dragon</a>, de shakiller, licença <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.</small></p>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
 <script type="module">
 import * as THREE from 'three';
 import {ARButton} from 'three/addons/webxr/ARButton.js';
 import {XRHandModelFactory} from 'three/addons/webxr/XRHandModelFactory.js';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 
 const scene=new THREE.Scene();
 const camera=new THREE.PerspectiveCamera(70,innerWidth/innerHeight,0.01,20);
@@ -44,11 +46,11 @@ function painel(x,linhas){
 const hora=()=>new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'});
 painel(-0.45,()=>['J.A.R.V.I.S.','Hora: '+hora(),new Date().toLocaleDateString('pt-BR')]);
 let status='Ative a voz antes do AR',ouvi='',frase=0;
-const frases=['How are you today?','Can you help me?','I would like a coffee.','Where is the station?','Nice to meet you.'];
+const frases=['How are you today?','Can you help me?','I would like a coffee.','Where is the station?','Nice to meet you.','My name is John.','How much is it?','I am learning English.','Can you speak slowly, please?','What time is it?','I live in England.','See you tomorrow.'];
 painel(0,()=>['English',frases[frase],ouvi,status]);
 const tarefas=['Estudar inglês','Testar o Jarvis'];
 painel(0.45,()=>['Tarefas',...tarefas.slice(-4)]);
-setInterval(()=>panels.forEach(p=>p.userData.desenhar()),10000);
+setInterval(()=>panels.forEach(p=>p.userData.desenhar&&p.userData.desenhar()),10000);
 
 const redesenhar=()=>panels.forEach(p=>p.userData.desenhar&&p.userData.desenhar());
 const aviso=t=>{status=t;document.getElementById('st').textContent=t;redesenhar()};
@@ -57,8 +59,8 @@ function botao(x,titulo,acao){
   painel(x,()=>[titulo,'aponte e pince']);
   const b=panels.at(-1);b.scale.setScalar(0.6);b.position.y=1.05;b.userData.acao=acao;
 }
-botao(-0.2,'FALAR',()=>ouvir('pt'));
-botao(0.2,'TREINAR INGLÊS',()=>ouvir('en'));
+botao(-0.2,'JARVIS',()=>trocar('pt'));
+botao(0.2,'TREINAR INGLÊS',()=>trocar('en'));
 
 // Modelos gratuitos que rodam no próprio headset, fora da linha principal para o AR não travar
 const codigo=`
@@ -81,47 +83,66 @@ onmessage=async({data:d})=>{
 };`;
 
 let worker,mic,som,pronto=false,ocupado=false;
-const falar=(texto,lingua='pt')=>worker.postMessage({tipo:'falar',texto,lingua});
+let modo='pt',pendente=0;
+const falar=(texto,lingua='pt')=>{pendente++;worker.postMessage({tipo:'falar',texto,lingua})};
+
+// Microfone sempre aberto: detecta quando a pessoa começa e para de falar
+function detector(entregar){
+  let piso=0.01,antes=[],trecho=null,silencio=0,voz=0;
+  return (bloco,pausado)=>{
+    if(pausado){antes=[];trecho=null;return}
+    const rms=Math.sqrt(bloco.reduce((a,v)=>a+v*v,0)/bloco.length),alto=rms>Math.max(0.015,piso*3),dur=bloco.length/16000;
+    if(!trecho){
+      antes.push(bloco);if(antes.length>4)antes.shift();
+      if(!alto){piso=piso*0.95+rms*0.05;return}
+      trecho=antes;antes=[];silencio=0;voz=dur;return;
+    }
+    trecho.push(bloco);
+    if(alto){voz+=dur;silencio=0}else silencio+=dur;
+    const total=trecho.reduce((a,b)=>a+b.length,0);
+    if(silencio<1&&total<16000*10)return;
+    const partes=trecho;trecho=null;
+    if(voz<0.3)return;
+    const audio=new Float32Array(total);let i=0;
+    for(const p of partes){audio.set(p,i);i+=p.length}
+    entregar(audio);
+  };
+}
+let ligado=false;
+function abrirMicrofone(){
+  if(ligado)return;ligado=true;
+  const c=new AudioContext({sampleRate:16000}),fonte=c.createMediaStreamSource(mic),proc=c.createScriptProcessor(2048,1,1);
+  const ouvir=detector(audio=>{ocupado=true;aviso('Entendendo...');worker.postMessage({tipo:'ouvir',audio,lingua:modo})});
+  proc.onaudioprocess=e=>ouvir(e.inputBuffer.getChannelData(0).slice(),ocupado||pendente>0||falando>0);
+  fonte.connect(proc);proc.connect(c.destination);c.resume();
+}
 
 document.getElementById('voz').onclick=async e=>{
   e.target.disabled=true;
   try{
     som=new AudioContext();
-    mic=await navigator.mediaDevices.getUserMedia({audio:true});
+    mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}});
     aviso('Baixando a voz, pode demorar...');
     worker=new Worker(URL.createObjectURL(new Blob([codigo],{type:'text/javascript'})),{type:'module'});
     worker.onerror=()=>{aviso('Não consegui carregar a voz');e.target.disabled=false};
     worker.onmessage=({data:d})=>{
-      if(d.tipo==='pronto'){pronto=true;aviso('Voz pronta');falar('Olá, eu sou o Jarvis.')}
+      if(d.tipo==='pronto'){pronto=true;abrirMicrofone();aviso('Voz pronta');falar('Olá, eu sou o Jarvis.')}
       else if(d.tipo==='texto')responder(d.texto,d.lingua);
       else if(d.tipo==='audio'){
+        pendente--;
         const b=som.createBuffer(1,d.audio.length,d.taxa);b.copyToChannel(d.audio,0);
         const f=som.createBufferSource();f.buffer=b;f.connect(som.destination);som.resume();falando++;f.onended=()=>falando--;f.start();
-      }else{ocupado=false;aviso('Erro: '+d.erro.slice(0,60));if(!pronto)e.target.disabled=false}
+      }else{ocupado=false;pendente=0;aviso('Erro: '+d.erro.slice(0,60));if(!pronto)e.target.disabled=false}
     };
     worker.postMessage({tipo:'carregar'});
   }catch(err){aviso('Sem acesso ao microfone');e.target.disabled=false}
 };
 
-function ouvir(lingua){
-  if(!pronto||ocupado){aviso(pronto?'Aguarde...':'Ative a voz primeiro');return}
-  ocupado=true;
-  if(lingua==='en')frase=(frase+1)%frases.length;
-  const gravar=()=>{
-    const partes=[],g=new MediaRecorder(mic);
-    g.ondataavailable=ev=>partes.push(ev.data);
-    g.onstop=async()=>{
-      aviso('Entendendo...');
-      try{
-        const c=new AudioContext({sampleRate:16000});
-        const a=await c.decodeAudioData(await new Blob(partes).arrayBuffer());
-        await c.close();
-        worker.postMessage({tipo:'ouvir',audio:a.getChannelData(0),lingua});
-      }catch(err){ocupado=false;aviso('Não consegui gravar')}
-    };
-    g.start();aviso('Fale agora');setTimeout(()=>g.stop(),4000);
-  };
-  if(lingua==='en'){aviso('Ouça e depois repita');falar(frases[frase],'en');setTimeout(gravar,4500)}else gravar();
+function trocar(m){
+  if(!pronto){aviso('Ative a voz primeiro');return}
+  modo=m;
+  if(m==='en'){aviso('Inglês: repita ou pergunte');falar(frases[frase],'en')}
+  else{aviso('Jarvis: pode falar');falar('Estou ouvindo.')}
 }
 
 const limpar=t=>t.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9 ]/g,'').trim();
@@ -132,9 +153,17 @@ function responder(texto,lingua){
   ocupado=false;ouvi='Ouvi: '+texto;
   const t=limpar(texto);
   if(lingua==='en'){
-    const certo=t===limpar(frases[frase]);
-    aviso(certo?'Muito bem!':'Quase. Tente de novo');
-    falar(certo?'Great job!':'Good try.','en');return;
+    let r;
+    if(t===limpar(frases[frase])){frase=(frase+1)%frases.length;r='Great job! Now say: '+frases[frase]}
+    else if(/\brepeat\b/.test(t))r=frases[frase];
+    else if(/\bnext\b/.test(t)){frase=(frase+1)%frases.length;r=frases[frase]}
+    else if(/how are you/.test(t))r='I am fine, thank you. And you?';
+    else if(/\b(hello|hi)\b/.test(t))r='Hello! Nice to see you.';
+    else if(/help/.test(t))r='Of course. Repeat after me: '+frases[frase];
+    else if(/your name/.test(t))r='I am your English teacher.';
+    else if(/thank/.test(t))r='You are welcome.';
+    else r='Good try. Say: '+frases[frase];
+    aviso(r);falar(r,'en');return;
   }
   let r='Ainda não sei responder isso.';
   const d=new Date(),nova=texto.match(/tarefa[,:]?\s+(.+)/i);
@@ -172,6 +201,21 @@ for(const x of [-0.048,0.048])peca(bola(0.017),0x1b1b1b,x,0.02,0.132,cabeca);
 const boca=peca(bola(0.028),0x7a2e2e,0,-0.055,0.128,cabeca);boca.scale.set(1.4,0.3,0.4);
 let falando=0;
 
+// Dragãozinho: modelo "Cute Dragon" de shakiller (CC BY 4.0)
+const pega=new THREE.Mesh(new THREE.SphereGeometry(0.18),new THREE.MeshBasicMaterial({visible:false}));
+const centro=new THREE.Vector3(0.6,1.7,-1.1);pega.position.copy(centro);scene.add(pega);panels.push(pega);
+let asas;
+new GLTFLoader().load('cute_dragon.glb',g=>{
+  const d=g.scene;
+  d.traverse(o=>{if(o.isMesh){o.frustumCulled=false;if(o.material.transmission)o.material.transmission=0}});
+  if(g.animations[0]){asas=new THREE.AnimationMixer(d);asas.clipAction(g.animations[0]).play();asas.update(0)}
+  d.updateMatrixWorld(true);
+  const cx=new THREE.Box3().setFromObject(d),tam=cx.getSize(new THREE.Vector3()),escala=0.3/Math.max(tam.x,tam.y,tam.z);
+  const meio=cx.getCenter(new THREE.Vector3()),suporte=new THREE.Group();
+  d.position.sub(meio);suporte.add(d);suporte.scale.setScalar(escala);pega.add(suporte);
+},undefined,()=>aviso('Não achei o arquivo cute_dragon.glb'));
+let antes=0,eraPego=false;
+
 const ray=new THREE.Raycaster(),rot=new THREE.Matrix4(),hands=new XRHandModelFactory();
 for(const i of [0,1]){
   const ctl=renderer.xr.getController(i);scene.add(ctl);
@@ -189,6 +233,15 @@ for(const i of [0,1]){
   const hand=renderer.xr.getHand(i);hand.add(hands.createHandModel(hand,'spheres'));scene.add(hand);
 }
 renderer.setAnimationLoop(t=>{
+  const dt=Math.min((t-antes)/1000,0.1);antes=t;
+  if(asas)asas.update(dt);
+  const pego=pega.parent!==scene;
+  if(eraPego&&!pego)centro.copy(pega.position).sub(new THREE.Vector3(Math.cos(t/2000)*0.25,Math.sin(t/600)*0.05,Math.sin(t/2000)*0.25));
+  eraPego=pego;
+  if(!pego){
+    pega.position.set(centro.x+Math.cos(t/2000)*0.25,centro.y+Math.sin(t/600)*0.05,centro.z+Math.sin(t/2000)*0.25);
+    pega.rotation.set(0,-t/2000,0);
+  }
   boca.scale.y=falando?0.3+Math.abs(Math.sin(t/90))*0.8:0.3;
   cabeca.rotation.y=Math.sin(t/1600)*0.12;
   renderer.render(scene,camera);
