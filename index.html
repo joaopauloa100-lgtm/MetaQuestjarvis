@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Jarvis Mãos</title>
+<style>body{margin:0;background:#07121c;color:#e6f7ff;font:20px/1.5 system-ui;padding:24px}a{color:#38d6ff}</style>
+</head>
+<body>
+<h1>Jarvis Mãos</h1>
+<p>Toque em <b>START AR</b>. Aponte para um painel, junte o polegar e o indicador para pegar, mova e solte.</p>
+<p id="st">Carregando...</p>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import {ARButton} from 'three/addons/webxr/ARButton.js';
+import {XRHandModelFactory} from 'three/addons/webxr/XRHandModelFactory.js';
+
+const scene=new THREE.Scene();
+const camera=new THREE.PerspectiveCamera(70,innerWidth/innerHeight,0.01,20);
+const renderer=new THREE.WebGLRenderer({antialias:true,alpha:true});
+renderer.setSize(innerWidth,innerHeight);
+renderer.xr.enabled=true;
+document.body.append(renderer.domElement,ARButton.createButton(renderer,{optionalFeatures:['local-floor','hand-tracking']}));
+scene.add(new THREE.HemisphereLight(0xffffff,0x335566,3));
+
+const panels=[];
+function painel(x,linhas){
+  const c=document.createElement('canvas');c.width=512;c.height=320;
+  const tex=new THREE.CanvasTexture(c);tex.colorSpace=THREE.SRGBColorSpace;
+  const m=new THREE.Mesh(new THREE.PlaneGeometry(0.4,0.25),new THREE.MeshBasicMaterial({map:tex,transparent:true,side:THREE.DoubleSide}));
+  m.position.set(x,1.3,-0.8);scene.add(m);panels.push(m);
+  m.userData.desenhar=()=>{
+    const g=c.getContext('2d');g.clearRect(0,0,512,320);
+    g.fillStyle='rgba(7,30,46,0.85)';g.fillRect(0,0,512,320);
+    g.strokeStyle='#38d6ff';g.lineWidth=6;g.strokeRect(3,3,506,314);
+    g.fillStyle='#e6f7ff';
+    linhas().forEach((t,i)=>{g.font=(i?'32px':'bold 40px')+' system-ui';g.fillText(t,30,64+i*56,452)});
+    tex.needsUpdate=true;
+  };
+  m.userData.desenhar();
+}
+const hora=()=>new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'});
+painel(-0.45,()=>['J.A.R.V.I.S.','Hora: '+hora(),new Date().toLocaleDateString('pt-BR')]);
+painel(0,()=>['English','How are you today?','Can you help me?','I would like a coffee.']);
+painel(0.45,()=>['Tarefas','Estudar inglês','Testar o Jarvis']);
+setInterval(()=>panels.forEach(p=>p.userData.desenhar()),10000);
+
+const ray=new THREE.Raycaster(),rot=new THREE.Matrix4(),hands=new XRHandModelFactory();
+for(const i of [0,1]){
+  const ctl=renderer.xr.getController(i);scene.add(ctl);
+  const line=new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(),new THREE.Vector3(0,0,-1)]),new THREE.LineBasicMaterial({color:0x38d6ff}));
+  ctl.add(line);
+  ctl.addEventListener('selectstart',()=>{
+    ctl.updateMatrixWorld();rot.identity().extractRotation(ctl.matrixWorld);
+    ray.ray.origin.setFromMatrixPosition(ctl.matrixWorld);ray.ray.direction.set(0,0,-1).applyMatrix4(rot);
+    const hit=ray.intersectObjects(panels,false)[0];
+    if(hit){ctl.userData.pego=hit.object;ctl.attach(hit.object)}
+  });
+  const soltar=()=>{const p=ctl.userData.pego;if(p&&p.parent===ctl)scene.attach(p);ctl.userData.pego=null};
+  ctl.addEventListener('selectend',soltar);ctl.addEventListener('disconnected',soltar);
+  const hand=renderer.xr.getHand(i);hand.add(hands.createHandModel(hand,'spheres'));scene.add(hand);
+}
+renderer.setAnimationLoop(()=>renderer.render(scene,camera));
+document.getElementById('st').textContent='Pronto.';
+</script>
+</body>
+</html>
